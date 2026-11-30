@@ -1,0 +1,34 @@
+# Dependencies & package managers
+node_modules/
+.pnpm-store/
+
+# Build outputs & caches
+dist/
+build/
+.turbo/
+.tsbuildinfo
+*.tsbuildinfo
+
+# Vite / frontend
+web/dist/
+web/.vite/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Database / volume / logs (if created locally)
+*.log
+npm-debug.log*
+pnpm-debug.log*
+pgdata/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
