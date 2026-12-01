@@ -42,3 +42,7 @@ CREATE TABLE order_events (
   seq bigserial PRIMARY KEY, order_id bigint, type text NOT NULL,
   payload jsonb NOT NULL, ts timestamptz NOT NULL DEFAULT now()
 );
+INSERT INTO zones (id, name, geom) VALUES
+ ('north',   'North Zone',   ST_MakeEnvelope(80.15, 13.10, 80.32, 13.18, 4326)),
+ ('central', 'Central Zone', ST_MakeEnvelope(80.15, 13.03, 80.32, 13.10, 4326)),
+ ('south',   'South Zone',   ST_MakeEnvelope(80.15, 12.95, 80.32, 13.03, 4326));

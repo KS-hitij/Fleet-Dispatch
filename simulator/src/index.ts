@@ -3,13 +3,45 @@ import path from "node:path";
 import WebSocket from "ws";
 import type { GpsUpdate } from "@fleet/shared";
 import type { NormalShiftScenario, ScenarioRoute } from "../scripts/build-scenario";
+import { fileURLToPath } from "node:url";
 
-const N = Number(process.env.DRIVERS ?? 50);
-const SPEED = Math.max(0.1, Number(process.env.SPEED ?? 1));
-const WS_URL = process.env.WS_URL ?? "ws://localhost:3000/ws/driver";
-const SCENARIO_PATH = process.env.SCENARIO_FILE
-    ? path.resolve(process.cwd(), process.env.SCENARIO_FILE)
-    : path.resolve("scenarios/normal-shift.json");
+function parseCliArgs(argv: string[]) {
+    const args: Record<string, string> = {};
+    for (let i = 0; i < argv.length; i++) {
+        const token = argv[i];
+        if (!token.startsWith("--")) continue;
+
+        const eqIdx = token.indexOf("=");
+        if (eqIdx !== -1) {
+            args[token.slice(2, eqIdx)] = token.slice(eqIdx + 1);
+            continue;
+        }
+
+        const key = token.slice(2);
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith("--")) {
+            args[key] = next;
+            i++;
+        } else {
+            args[key] = "true";
+        }
+    }
+    return args;
+}
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SIM_ROOT = path.resolve(__dirname, "..");
+
+const cli = parseCliArgs(process.argv.slice(2));
+
+const N = Math.max(1, Number(cli.drivers ?? process.env.DRIVERS ?? 50));
+const SPEED = Math.max(0.1, Number(cli.speed ?? process.env.SPEED ?? 1));
+const WS_URL = cli["ws-url"] ?? process.env.WS_URL ?? "ws://localhost:3000/ws/driver";
+
+const rawScenarioArg = cli.scenario ?? process.env.SCENARIO_FILE;
+const SCENARIO_PATH = rawScenarioArg
+    ? path.resolve(process.cwd(), rawScenarioArg)
+    : path.join(SIM_ROOT, "scenarios", "normal-shift.json");
 
 function mulberry32(a: number) {
     return () => {
@@ -32,6 +64,18 @@ function haversineMeters(a: [number, number], b: [number, number]): number {
         Math.sin(dLat / 2) ** 2 +
         Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
     return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function offsetCoordsMeters(
+    lat: number,
+    lng: number,
+    distanceMeters: number,
+    bearingRad: number,
+): { lat: number; lng: number } {
+    const dLat = (distanceMeters * Math.cos(bearingRad)) / 111_320;
+    const cosLat = Math.max(0.01, Math.cos((lat * Math.PI) / 180));
+    const dLng = (distanceMeters * Math.sin(bearingRad)) / (111_320 * cosLat);
+    return { lat: lat + dLat, lng: lng + dLng };
 }
 
 interface IndexedRoute {
@@ -102,6 +146,7 @@ const drivers = Array.from({ length: N }, (_, i) => {
         speedMps,
         initialOffsetMeters,
         seq: 0,
+        dropUntilMs: 0,
     };
 });
 
@@ -121,9 +166,34 @@ ws.on("open", () => {
         const simElapsedSec = ((now - simStart) / 1000) * SPEED;
         const simTs = simStart + (now - simStart) * SPEED;
 
+        let sent = 0;
+        let dropped = 0;
+        let noisy = 0;
+
         for (const d of drivers) {
+            if (now < d.dropUntilMs) {
+                dropped++;
+                continue;
+            }
+            if (rand() < 0.02) {
+                const outageMs = 3000 + rand() * 5000;
+                d.dropUntilMs = now + outageMs;
+                dropped++;
+                continue;
+            }
+
             const traveled = d.initialOffsetMeters + simElapsedSec * d.speedMps;
-            const { lat, lng } = positionAtDistance(d.poly, traveled);
+            const basePos = positionAtDistance(d.poly, traveled);
+
+            let { lat, lng } = basePos;
+            let accuracy = 5;
+            if (rand() < 0.01) {
+                const errMeters = 150 + rand() * 350;
+                const bearing = rand() * Math.PI * 2;
+                ({ lat, lng } = offsetCoordsMeters(basePos.lat, basePos.lng, errMeters, bearing));
+                accuracy = Math.round(50 + rand() * 100);
+                noisy++;
+            }
 
             const msg: GpsUpdate = {
                 type: "gps",
@@ -131,16 +201,19 @@ ws.on("open", () => {
                 clientSeq: ++d.seq,
                 lat,
                 lng,
-                accuracy: 5,
+                accuracy,
                 simTs,
                 sentAt: Date.now(),
             };
             ws.send(JSON.stringify(msg));
+            sent++;
         }
 
         ticks += 1;
         if (ticks % 10 === 0) {
-            console.log(`[simulator] tick ${ticks}: streamed ${drivers.length} polyline updates`);
+            console.log(
+                `[simulator] tick ${ticks}: sent=${sent} dropped=${dropped} noisy=${noisy}`,
+            );
         }
     }, Math.max(10, Math.round(1000 / SPEED)));
 });

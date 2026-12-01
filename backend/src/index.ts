@@ -1,8 +1,13 @@
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import { GpsUpdate, type PositionItem } from "@fleet/shared";
+import { registerZoneRoutes } from "./routes/zones";
+import { ensureDriverExists } from "./drivers";
+import cors from "@fastify/cors";
 
 const app = Fastify();
+await app.register(cors, { origin: true });
+await registerZoneRoutes(app);
 await app.register(websocket);
 
 const dispatchers = new Set<any>();
@@ -10,9 +15,10 @@ const latest = new Map<string, PositionItem>();
 let pending: PositionItem[] = [];
 
 app.get("/ws/driver", { websocket: true }, (socket) => {
-    socket.on("message", (raw: Buffer) => {
+    socket.on("message", async (raw: Buffer) => {
         const msg = GpsUpdate.safeParse(JSON.parse(raw.toString()));
         if (!msg.success) return;
+        await ensureDriverExists(msg.data.driverId);
         const item = { ...msg.data, serverAt: Date.now() };
         latest.set(item.driverId, item);
         pending.push(item);
